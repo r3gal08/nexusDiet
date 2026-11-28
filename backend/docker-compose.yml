@@ -30,18 +30,27 @@ services:
     environment:
       # Connect using the internal Docker network hostname ('db')
       DATABASE_URL: ${DATABASE_URL}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      API_KEY: ${API_KEY:-}
     depends_on:
       - db
+      - ollama
     # Expose port 3000 to the host for the host-running Caddy
     ports:
       - "3000:3000"
     networks:
       - backend
 
-  # 3. Ollama for Image Processing
+  # 3. Ollama for Classification
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:rocm
     container_name: ollama
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    environment:
+      - HSA_OVERRIDE_GFX_VERSION=10.3.0
     ports:
       - "11434:11434"
     volumes:

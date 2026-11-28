@@ -5,7 +5,7 @@
   <title>Nexus Diet</title>
   <style>
     body {
-      width: 250px;
+      width: 270px;
       font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
       padding: 15px;
       margin: 0;
@@ -22,7 +22,7 @@
       font-size: 14px;
       font-weight: 600;
       color: #111827;
-      margin: 0 0 10px 0;
+      margin: 0 0 6px 0;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -33,7 +33,7 @@
       border: 1px solid #e5e7eb;
       padding: 10px;
       border-radius: 8px;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
     }
 
     .label {
@@ -50,6 +50,22 @@
       color: #1f2937;
       word-break: break-word;
       line-height: 1.4;
+    }
+
+    .meta-row {
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: #4b5563;
+    }
+
+    .meta-pill {
+      background: #f3f4f6;
+      border: 1px solid #e5e7eb;
+      border-radius: 999px;
+      padding: 2px 7px;
     }
 
     .btn {
@@ -76,12 +92,13 @@
     }
 
     .config-section {
-      margin-top: 5px;
+      margin-top: 4px;
       padding-top: 10px;
       border-top: 1px solid #e5e7eb;
     }
 
-    input[type="text"] {
+    input[type="text"],
+    input[type="password"] {
       width: 100%;
       padding: 6px 8px;
       font-size: 12px;
@@ -114,35 +131,41 @@
 <body>
   <div class="container">
     <h1>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 20h9"></path>
+        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+      </svg>
       Nexus Diet
     </h1>
 
     <div class="status-card">
       <div class="label">Current Page</div>
       <div class="value" id="page-title">Detecting...</div>
+      <div class="meta-row" id="page-meta" style="display: none;"></div>
     </div>
 
     <button id="send-data-btn" class="btn" style="margin-bottom: 4px;">
-      Send
+      Send Now
     </button>
 
     <button id="open-dashboard" class="btn" style="background: #4b5563;">
-      Dashboard
+      Open Dashboard
     </button>
 
     <div class="config-section">
       <div class="label">Settings</div>
-      
+
       <div class="checkbox-container">
         <input type="checkbox" id="auto-send-checkbox">
-        <label for="auto-send-checkbox">Send data automatically</label>
+        <label for="auto-send-checkbox">Track & send automatically</label>
       </div>
 
       <div class="label" style="margin-top: 12px;">Server Connection</div>
-      <div id="server-url-container">
-        <input type="text" id="server-ip" placeholder="localhost" title="Enter Go Backend IP or Domain">
-      </div>
+      <input type="text" id="server-ip" placeholder="localhost" title="Enter Go Backend IP, URL, or DuckDNS domain">
+
+      <div class="label" style="margin-top: 10px;">API Key (Optional)</div>
+      <input type="password" id="api-key" placeholder="Matches backend API_KEY" title="Bearer token for protected endpoints">
     </div>
   </div>
   <script src="popup.js" type="module"></script>

@@ -10,30 +10,49 @@ import (
 )
 
 // Store wraps a PostgreSQL connection pool.
-// Using pgxpool allows the handler to safely share one pool across
-// concurrent requests without managing connections manually.
 type Store struct {
 	pool *pgxpool.Pool
 }
 
-// Visit represents a simplified row from the visits table
+// Visit represents an enriched information-diet entry returned to the dashboard.
 type Visit struct {
-	Title     string `json:"title"`
-	URL       string `json:"url"`
-	Timestamp string `json:"timestamp"`
-	Category  string `json:"category"`
+	ID             int64  `json:"id"`
+	VisitKey       string `json:"visit_key,omitempty"`
+	Title          string `json:"title"`
+	URL            string `json:"url"`
+	Timestamp      string `json:"timestamp"`
+	Platform       string `json:"platform"`
+	Medium         string `json:"medium"`
+	Source         string `json:"source"`
+	PrimarySubject string `json:"primary_subject"`
+	Category       string `json:"category"`
+	Tone           string `json:"tone"`
+	Lean           string `json:"lean"`
+	Seconds        int    `json:"seconds"`
+	ScrollDepth    int    `json:"scroll_depth"`
+	WordCount      int    `json:"word_count"`
+	AnalysisStatus string `json:"analysis_status"`
 }
 
-// Constructor function
-// NewStore connects to PostgreSQL and verifies the connection with a ping.
-// connStr should be a standard DSN, e.g.: "postgres://nexus:nexus@localhost:5432/nexusdiet"
+// PendingVisit holds the minimal fields needed to run Ollama classification on a stored visit.
+type PendingVisit struct {
+	ID       int64
+	URL      string
+	Title    string
+	Source   string
+	Platform string
+	Snippet  string
+	Content  string
+	Lean     string
+}
+
+// NewStore connects to PostgreSQL and verifies connectivity.
 func NewStore(connStr string) (*Store, error) {
 	pool, err := pgxpool.New(context.Background(), connStr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
 	}
 
-	// Verify the connection is actually reachable at startup
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
@@ -42,29 +61,54 @@ func NewStore(connStr string) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
-// Close releases all connections in the pool. Should be deferred in main.
+// Close releases all connections in the pool.
 func (s *Store) Close() {
 	s.pool.Close()
 }
 
-// InsertVist putter method
-// InsertVisit persists a parsed article visit to the visits table.
-// category is determined by the internal/classifier package before insertion.
-// Note: We don't need to specify captured_at here because the database schema 
-// sets "captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW()", which means Postgres 
-// automatically inserts the exact time the row is saved.
-func (s *Store) InsertVisit(ctx context.Context, url string, result *parser.ArticleResult, category string) error {
-	
-	// We use an interface here because it is the only type (besides a pointer) that can hold both a string and a nil value
-	var publishedAt interface{}
+// UpsertVisit inserts a new visit or updates engagement metrics (dwell_seconds, scroll_depth)
+// when the same visit_key is sent again. Returns (visitID, isNew, error).
+func (s *Store) UpsertVisit(ctx context.Context, url string, result *parser.ArticleResult, category, analysisStatus string) (int64, bool, error) {
+	var publishedAt any
 	if result.PublishedTime != "" {
-		publishedAt = result.PublishedTime
+		if parsed, err := time.Parse(time.RFC3339, result.PublishedTime); err == nil {
+			publishedAt = parsed
+		}
 	}
 
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO visits (url, title, byline, snippet, content, word_count, site_name, category, published_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	var visitKey any
+	if result.VisitKey != "" {
+		visitKey = result.VisitKey
+	}
+
+	if visitKey != nil {
+		// Check if an existing visit with this visit_key already exists so we can update engagement cleanly
+		var existingID int64
+		err := s.pool.QueryRow(ctx, `
+			UPDATE visits
+			SET dwell_seconds = GREATEST(dwell_seconds, $2),
+			    scroll_depth  = GREATEST(scroll_depth, $3),
+			    title         = COALESCE(NULLIF($4, ''), title),
+			    updated_at    = NOW()
+			WHERE visit_key = $1
+			RETURNING id
+		`, visitKey, result.DwellSeconds, result.ScrollDepth, result.Title).Scan(&existingID)
+		if err == nil {
+			return existingID, false, nil
+		}
+	}
+
+	var id int64
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO visits (
+			visit_key, url, title, byline, snippet, content, word_count, site_name,
+			published_at, platform, medium, source, primary_subject, category, tone,
+			lean, dwell_seconds, scroll_depth, analysis_status
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		RETURNING id
 	`,
+		visitKey,
 		url,
 		result.Title,
 		result.Byline,
@@ -72,43 +116,122 @@ func (s *Store) InsertVisit(ctx context.Context, url string, result *parser.Arti
 		result.ContentClean,
 		result.WordCount,
 		result.SiteName,
-		category,
 		publishedAt,
-	)
+		result.Platform,
+		result.Medium,
+		result.Source,
+		result.PrimarySubject,
+		category,
+		result.Tone,
+		result.Lean,
+		result.DwellSeconds,
+		result.ScrollDepth,
+		analysisStatus,
+	).Scan(&id)
 	if err != nil {
-		return fmt.Errorf("InsertVisit failed for %s: %w", url, err)
+		return 0, false, fmt.Errorf("UpsertVisit failed for %s: %w", url, err)
+	}
+	return id, true, nil
+}
+
+// UpdateVisitAnalysis updates a visit's LLM-derived classification fields.
+// Empty string arguments preserve the existing column value.
+func (s *Store) UpdateVisitAnalysis(ctx context.Context, visitID int64, category, primarySubject, tone, lean, status string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE visits
+		SET category        = COALESCE(NULLIF($2, ''), category),
+		    primary_subject = COALESCE(NULLIF($3, ''), primary_subject),
+		    tone            = COALESCE(NULLIF($4, ''), tone),
+		    lean            = COALESCE(NULLIF($5, ''), lean),
+		    analysis_status = $6,
+		    updated_at      = NOW()
+		WHERE id = $1
+	`, visitID, category, primarySubject, tone, lean, status)
+	if err != nil {
+		return fmt.Errorf("UpdateVisitAnalysis failed for id=%d: %w", visitID, err)
 	}
 	return nil
 }
 
-// GetRecentVisits getter method
-// GetRecentVisits fetches the most recent articles loaded into Postgres.
-// We return a simplified struct (Visit) just for the MVP dashboard list.
-func (s *Store) GetRecentVisits(ctx context.Context, limit int) ([]Visit, error) {
+// GetPendingVisits returns visits awaiting Ollama analysis so restarts don't drop work.
+func (s *Store) GetPendingVisits(ctx context.Context, limit int) ([]PendingVisit, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT captured_at, title, url, category 
-		FROM visits 
-		ORDER BY captured_at DESC 
+		SELECT id, url, COALESCE(title, ''), COALESCE(source, ''), COALESCE(platform, 'Web'),
+		       COALESCE(snippet, ''), COALESCE(content, ''), COALESCE(lean, 'n/a')
+		FROM visits
+		WHERE analysis_status = 'pending'
+		ORDER BY captured_at DESC
 		LIMIT $1
 	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query pending visits: %w", err)
+	}
+	defer rows.Close()
+
+	var list []PendingVisit
+	for rows.Next() {
+		var p PendingVisit
+		if err := rows.Scan(&p.ID, &p.URL, &p.Title, &p.Source, &p.Platform, &p.Snippet, &p.Content, &p.Lean); err != nil {
+			return nil, fmt.Errorf("failed to scan pending visit: %w", err)
+		}
+		list = append(list, p)
+	}
+	return list, rows.Err()
+}
+
+// GetVisits fetches visits filtered by optional rolling window (days > 0) and limit.
+func (s *Store) GetVisits(ctx context.Context, days int, limit int) ([]Visit, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+
+	var (
+		query string
+		args  []any
+	)
+
+	if days > 0 {
+		query = `
+			SELECT id, COALESCE(visit_key, ''), COALESCE(title, ''), url, captured_at,
+			       platform, medium, source, primary_subject, category, tone, lean,
+			       dwell_seconds, scroll_depth, word_count, analysis_status
+			FROM visits
+			WHERE captured_at >= NOW() - ($1 * INTERVAL '1 day')
+			ORDER BY captured_at DESC
+			LIMIT $2
+		`
+		args = []any{days, limit}
+	} else {
+		query = `
+			SELECT id, COALESCE(visit_key, ''), COALESCE(title, ''), url, captured_at,
+			       platform, medium, source, primary_subject, category, tone, lean,
+			       dwell_seconds, scroll_depth, word_count, analysis_status
+			FROM visits
+			ORDER BY captured_at DESC
+			LIMIT $1
+		`
+		args = []any{limit}
+	}
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query visits: %w", err)
 	}
 	defer rows.Close()
 
-	// dynamic slice (really acts like a dynamic list). "type is on the right"
-	var visits []Visit
+	visits := []Visit{}
 	for rows.Next() {
 		var v Visit
 		var t time.Time
-
-		// We scan the timestamp generated by Postgres directly into our variables
-		if err := rows.Scan(&t, &v.Title, &v.URL, &v.Category); err != nil {
-			return nil, fmt.Errorf("failed to scan row: %w", err)
+		if err := rows.Scan(
+			&v.ID, &v.VisitKey, &v.Title, &v.URL, &t,
+			&v.Platform, &v.Medium, &v.Source, &v.PrimarySubject,
+			&v.Category, &v.Tone, &v.Lean,
+			&v.Seconds, &v.ScrollDepth, &v.WordCount, &v.AnalysisStatus,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan visit row: %w", err)
 		}
-
-		// Format the time as a nice string for React to display right away
-		v.Timestamp = t.Format(time.RFC3339) 
+		v.Timestamp = t.Format(time.RFC3339)
 		visits = append(visits, v)
 	}
 
@@ -116,15 +239,9 @@ func (s *Store) GetRecentVisits(ctx context.Context, limit int) ([]Visit, error)
 		return nil, fmt.Errorf("row iteration error: %w", rows.Err())
 	}
 
-	// Return empty array instead of null for JSON serialization if no visits exist
-	if visits == nil {
-		visits = []Visit{}
-	}
-
 	return visits, nil
 }
 
-// Getter method for quickly returning the total amount of rows (visits) (and therfore the total sites visited count)
 // GetTotalVisits returns the total count of rows in the visits table.
 func (s *Store) GetTotalVisits(ctx context.Context) (int, error) {
 	var count int
@@ -132,7 +249,7 @@ func (s *Store) GetTotalVisits(ctx context.Context) (int, error) {
 	return count, err
 }
 
-// InsertMobileSnippet inserts a new snippet from the Android app
+// InsertMobileSnippet inserts a new snippet from the Android app.
 func (s *Store) InsertMobileSnippet(ctx context.Context, deviceID, contextApp, summary, rawText string) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO mobile_snippets (device_id, context_app, summary, raw_text)

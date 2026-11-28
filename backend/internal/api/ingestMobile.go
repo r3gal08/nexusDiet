@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
@@ -30,8 +31,14 @@ func (h *MobileHandler) Post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxIngestBodyBytes)
 	var payload MobilePayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Bad request body", http.StatusBadRequest)
 		return
 	}
@@ -41,7 +48,6 @@ func (h *MobileHandler) Post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Persist to DB
 	if err := h.store.InsertMobileSnippet(context.Background(), payload.DeviceID, payload.ContextApp, payload.Summary, payload.RawText); err != nil {
 		log.Printf("[Snippet] DB insert failed: %v", err)
 		http.Error(w, "Failed to store snippet", http.StatusInternalServerError)
@@ -51,5 +57,5 @@ func (h *MobileHandler) Post(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[Snippet] Stored snippet for app: %s", payload.ContextApp)
 
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Snippet ingested successfully\n"))
+	_, _ = w.Write([]byte("Snippet ingested successfully\n"))
 }
