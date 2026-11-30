@@ -1,18 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import Papa from 'papaparse';
-
-/**
- * @typedef {Object} DietRow
- * @property {string} timestamp   – "YYYY-MM-DD HH:MM"
- * @property {string} platform    – Web | Reddit | YouTube | X | Instagram
- * @property {string} medium      – article | forum | video | feed
- * @property {string} source
- * @property {string} primary_subject
- * @property {string} category    – news | climate | finance | tech | entertainment | lifestyle
- * @property {string} tone        – negative | neutral | positive
- * @property {string} lean        – left | center | right | "n/a"
- * @property {number} seconds     – dwell time
- */
 
 export const PRESET_DATASETS = [
   { id: 'lucy', label: 'Lucy: Doomscroller', file: 'lucy_doomscroller_day.csv' },
@@ -22,10 +9,42 @@ export const PRESET_DATASETS = [
 
 const DEFAULT_PRESET = PRESET_DATASETS[0];
 
-/**
- * Parse CSV text into typed DietRow[].
- * Keeps lean "n/a" as a string — never coerced to null.
- */
+function inferDemoQuality(row) {
+  if (row.content_quality) return row.content_quality.trim().toLowerCase();
+  const cat = (row.category || '').toLowerCase();
+  const med = (row.medium || '').toLowerCase();
+  const tone = (row.tone || '').toLowerCase();
+  const sec = Number(row.seconds) || 0;
+
+  if (cat === 'tech' && sec >= 360) return 'deep_analysis';
+  if (cat === 'tech') return 'tutorial';
+  if (med === 'feed' && tone === 'negative' && sec <= 240) return 'rage_bait';
+  if (med === 'feed' && sec <= 150) return 'clickbait';
+  if (med === 'forum') return 'discussion';
+  if (cat === 'entertainment') return 'entertainment';
+  if (med === 'video' && tone === 'negative') return 'opinion';
+  return 'reporting';
+}
+
+function inferDemoNutrition(quality, depth, tone, novelty) {
+  const baseMap = {
+    deep_analysis: 9,
+    tutorial: 9,
+    reporting: 7,
+    discussion: 6,
+    opinion: 5,
+    entertainment: 5,
+    meme: 3,
+    clickbait: 2,
+    rage_bait: 1,
+  };
+  let s = baseMap[quality] ?? 6;
+  if (depth === 'skim' && s > 6) s -= 1;
+  if (tone === 'negative' && (quality === 'rage_bait' || quality === 'clickbait')) s -= 1;
+  if (novelty < 0.25) s -= 2;
+  return Math.max(1, Math.min(10, s));
+}
+
 function parseCSV(text) {
   const { data, errors } = Papa.parse(text, {
     header: true,
@@ -37,22 +56,51 @@ function parseCSV(text) {
     console.warn('CSV parse warnings:', errors);
   }
 
-  return data.map((row) => ({
-    timestamp: (row.timestamp || '').trim(),
-    platform: (row.platform || '').trim(),
-    medium: (row.medium || '').trim(),
-    source: (row.source || '').trim(),
-    primary_subject: (row.primary_subject || '').trim(),
-    category: (row.category || '').trim(),
-    tone: (row.tone || '').trim(),
-    lean: (row.lean || '').trim(),
-    seconds: parseInt(row.seconds, 10) || 0,
-  }));
+  // Track subject repetition to synthesize realistic story clusters & novelty scores in demo mode
+  const subjectIds = new Map();
+  const subjectSeenCount = new Map();
+  let nextId = 1;
+
+  return data.map((raw) => {
+    const id = nextId++;
+    const seconds = parseInt(raw.seconds, 10) || 0;
+    const subject = (raw.primary_subject || '').trim();
+    const seen = subjectSeenCount.get(subject) || 0;
+    subjectSeenCount.set(subject, seen + 1);
+
+    if (subject && !subjectIds.has(subject)) {
+      subjectIds.set(subject, id);
+    }
+    const clusterId = subject ? subjectIds.get(subject) : id;
+    const novelty = Math.max(0.08, 1.0 - seen * 0.22);
+    const depth = seconds < 60 ? 'skim' : 'deep';
+    const baseRow = {
+      id,
+      timestamp: (raw.timestamp || '').trim(),
+      platform: (raw.platform || '').trim() || 'Web',
+      medium: (raw.medium || '').trim() || 'article',
+      depth,
+      source: (raw.source || '').trim(),
+      primary_subject: subject,
+      title: subject,
+      url: '',
+      category: (raw.category || 'uncategorized').trim().toLowerCase(),
+      tone: (raw.tone || 'neutral').trim().toLowerCase(),
+      discussion_tone: (raw.medium || '').trim() === 'forum' && (raw.tone || '').trim() === 'negative' ? 'toxic' : 'n/a',
+      lean: (raw.lean || 'n/a').trim().toLowerCase(),
+      story_cluster_id: clusterId,
+      novelty_score: novelty,
+      seconds,
+    };
+    const quality = inferDemoQuality(baseRow);
+    return {
+      ...baseRow,
+      content_quality: quality,
+      nutrition_score: inferDemoNutrition(quality, depth, baseRow.tone, novelty),
+    };
+  });
 }
 
-/**
- * Hook for demo mode.
- */
 export function useDemoData() {
   const [rows, setRows] = useState([]);
   const [fileName, setFileName] = useState('');
@@ -90,8 +138,7 @@ export function useDemoData() {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
-        const parsed = parseCSV(e.target.result);
-        setRows(parsed);
+        setRows(parseCSV(e.target.result));
       } catch (err) {
         setError(err.message);
       } finally {
@@ -109,5 +156,51 @@ export function useDemoData() {
     loadPreset(DEFAULT_PRESET.id);
   }, [loadPreset]);
 
-  return { rows, fileName, selectedPresetId, loading, error, loadPreset, loadFile };
+  const storyClusters = useMemo(() => {
+    const groups = new Map();
+    rows.forEach((r) => {
+      const cid = r.story_cluster_id || r.id;
+      if (!groups.has(cid)) {
+        groups.set(cid, {
+          cluster_id: cid,
+          subject: r.primary_subject,
+          category: r.category,
+          visit_count: 0,
+          total_seconds: 0,
+          platforms: new Set(),
+          sources: new Set(),
+          leans: new Set(),
+          tones: {},
+          noveltySum: 0,
+        });
+      }
+      const g = groups.get(cid);
+      g.visit_count += 1;
+      g.total_seconds += r.seconds || 0;
+      if (r.platform) g.platforms.add(r.platform);
+      if (r.source) g.sources.add(r.source);
+      if (r.lean && r.lean !== 'n/a') g.leans.add(r.lean);
+      g.tones[r.tone] = (g.tones[r.tone] || 0) + (r.seconds || 1);
+      g.noveltySum += r.novelty_score ?? 1.0;
+    });
+
+    return Array.from(groups.values())
+      .filter((g) => g.visit_count >= 2)
+      .map((g) => ({
+        cluster_id: g.cluster_id,
+        subject: g.subject,
+        category: g.category,
+        visit_count: g.visit_count,
+        total_seconds: g.total_seconds,
+        platforms: Array.from(g.platforms),
+        sources: Array.from(g.sources),
+        leans: Array.from(g.leans),
+        dominant_tone: Object.entries(g.tones).sort((a, b) => b[1] - a[1])[0]?.[0] || 'neutral',
+        avg_novelty: g.noveltySum / g.visit_count,
+      }))
+      .sort((a, b) => b.total_seconds - a.total_seconds)
+      .slice(0, 8);
+  }, [rows]);
+
+  return { rows, storyClusters, fileName, selectedPresetId, loading, error, loadPreset, loadFile };
 }

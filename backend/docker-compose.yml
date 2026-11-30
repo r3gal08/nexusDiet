@@ -1,9 +1,9 @@
 version: '3.8'
 
 services:
-  # 1. PostgreSQL Database - why alpine over postgres latest image?
+  # 1. PostgreSQL 17 with pgvector for semantic story clustering & novelty detection
   db:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg17
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -11,46 +11,48 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # Mount the initialization script
       - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:z
     ports:
-      # Expose for local debugging if needed, though 'tracker' connects internally
       - "5433:5432"
     networks:
       - backend
 
   # 2. Go Backend
   tracker:
-    image: r3gal08/nexus-tracker:latest
-    build: 
+    build:
       context: .
       dockerfile: Dockerfile
     restart: always
     env_file: .env
     environment:
-      # Connect using the internal Docker network hostname ('db')
       DATABASE_URL: ${DATABASE_URL}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      OLLAMA_VISION_MODEL: ${OLLAMA_VISION_MODEL:-qwen2.5vl:7b}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
       API_KEY: ${API_KEY:-}
     depends_on:
       - db
       - ollama
-    # Expose port 3000 to the host for the host-running Caddy
     ports:
       - "3000:3000"
     networks:
       - backend
 
-  # 3. Ollama for Classification
+  # 3. Ollama with AMD ROCm GPU Acceleration (12GB VRAM tuned)
   ollama:
     image: ollama/ollama:rocm
     container_name: ollama
     devices:
       - /dev/kfd:/dev/kfd
       - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
     environment:
       - HSA_OVERRIDE_GFX_VERSION=10.3.0
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_MAX_LOADED_MODELS=3
+      - OLLAMA_NUM_PARALLEL=2
     ports:
       - "11434:11434"
     volumes:

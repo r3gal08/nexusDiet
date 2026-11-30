@@ -58,11 +58,11 @@ async function saveStoredConfig(backendUrl, apiKey) {
   }
 }
 
-/**
- * Hook for fetching live diet rows from the Go backend (/api/visits).
- */
 export function useLiveData(days = 7) {
   const [rows, setRows] = useState([]);
+  const [storyClusters, setStoryClusters] = useState([]);
+  const [aiInsights, setAiInsights] = useState([]);
+  const [aiInsightsLoading, setAiInsightsLoading] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -75,6 +75,33 @@ export function useLiveData(days = 7) {
       setConfigLoaded(true);
     });
   }, []);
+
+  const fetchAIInsights = useCallback(async (activeCfg, forceRefresh = false) => {
+    const baseUrl = normalizeBaseUrl(activeCfg.backendUrl);
+    const headers = {};
+    if (activeCfg.apiKey) {
+      headers['Authorization'] = `Bearer ${activeCfg.apiKey}`;
+    }
+
+    const params = new URLSearchParams();
+    if (days > 0) params.set('days', String(days));
+    if (forceRefresh) params.set('refresh', 'true');
+
+    setAiInsightsLoading(true);
+    try {
+      const res = await fetch(`${baseUrl}/api/insights?${params.toString()}`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.insights) && data.insights.length > 0) {
+          setAiInsights(data.insights);
+        }
+      }
+    } catch {
+      // Non-blocking: client-side insights remain as fallback
+    } finally {
+      setAiInsightsLoading(false);
+    }
+  }, [days]);
 
   const fetchVisits = useCallback(async (overrideCfg = null) => {
     const activeCfg = overrideCfg || config;
@@ -108,13 +135,20 @@ export function useLiveData(days = 7) {
         timestamp: v.timestamp || '',
         platform: v.platform || 'Web',
         medium: v.medium || 'article',
+        depth: v.depth || (Number(v.seconds) >= 10 ? 'deep' : 'skim'),
         source: v.source || '',
         primary_subject: v.primary_subject || v.title || 'Untitled',
         title: v.title || v.primary_subject || 'Untitled',
         url: v.url || '',
         category: (v.category || 'uncategorized').toLowerCase(),
         tone: (v.tone || 'neutral').toLowerCase(),
+        discussion_tone: (v.discussion_tone || 'n/a').toLowerCase(),
+        content_quality: (v.content_quality || 'reporting').toLowerCase(),
         lean: (v.lean || 'n/a').toLowerCase(),
+        nutrition_score: Number(v.nutrition_score) || 5,
+        image_caption: v.image_caption || '',
+        story_cluster_id: v.story_cluster_id || v.id,
+        novelty_score: typeof v.novelty_score === 'number' ? v.novelty_score : 1.0,
         seconds: Number(v.seconds) || 0,
         scroll_depth: Number(v.scroll_depth) || 0,
         word_count: Number(v.word_count) || 0,
@@ -122,13 +156,20 @@ export function useLiveData(days = 7) {
       }));
 
       setRows(normalized);
+      setStoryClusters(data.story_clusters || []);
       setTotalCount(data.total || normalized.length);
+
+      if (normalized.length > 0) {
+        fetchAIInsights(activeCfg, false);
+      } else {
+        setAiInsights([]);
+      }
     } catch (err) {
       setError(err.message || 'Failed to connect to backend');
     } finally {
       setLoading(false);
     }
-  }, [config, days]);
+  }, [config, days, fetchAIInsights]);
 
   useEffect(() => {
     if (configLoaded) {
@@ -148,6 +189,10 @@ export function useLiveData(days = 7) {
 
   return {
     rows,
+    storyClusters,
+    aiInsights,
+    aiInsightsLoading,
+    regenerateInsights: () => fetchAIInsights(config, true),
     totalCount,
     loading,
     error,

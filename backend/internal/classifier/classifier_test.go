@@ -19,11 +19,36 @@ func TestInferSourceMetadata(t *testing.T) {
 		wantLean string
 	}{
 		{
-			name:     "Reddit subreddit",
+			name:     "Reddit subreddit thread",
 			url:      "https://www.reddit.com/r/selfhosted/comments/abc123/home_server/",
 			wantPlat: "Reddit",
 			wantMed:  "forum",
 			wantSrc:  "r/selfhosted",
+			wantLean: "n/a",
+		},
+		{
+			name:     "Reddit subreddit feed",
+			url:      "https://www.reddit.com/r/selfhosted/",
+			wantPlat: "Reddit",
+			wantMed:  "feed",
+			wantSrc:  "r/selfhosted",
+			wantLean: "n/a",
+		},
+		{
+			name:     "Facebook feed",
+			url:      "https://www.facebook.com/",
+			wantPlat: "Facebook",
+			wantMed:  "feed",
+			wantSrc:  "facebook.com",
+			wantLean: "n/a",
+		},
+		{
+			name:     "Facebook Reel video",
+			url:      "https://www.facebook.com/reel/987654321",
+			siteName: "Facebook",
+			wantPlat: "Facebook",
+			wantMed:  "video",
+			wantSrc:  "Facebook",
 			wantLean: "n/a",
 		},
 		{
@@ -74,52 +99,89 @@ func TestInferSourceMetadata(t *testing.T) {
 	}
 }
 
-func TestCategorizeAndNormalize(t *testing.T) {
-	if got := Categorize("Go Concurrency Patterns with Kubernetes", "", "", "Using golang channels and docker"); got != "tech" {
-		t.Fatalf("expected tech, got %q", got)
+func TestNutritionAndQuality(t *testing.T) {
+	deepScore := ComputeNutritionScore("deep_analysis", "deep", "neutral", "neutral", 300, 0.95)
+	if deepScore < 9 {
+		t.Fatalf("expected high nutrition score (>=9) for deep analysis, got %d", deepScore)
 	}
-	if got := Categorize("Rate hike fears and layoff warnings", "", "", "Recession odds climbing as inflation hits housing"); got != "finance" {
-		t.Fatalf("expected finance, got %q", got)
-	}
-	if got := EstimateTone("Escalation fears as crisis warning triggers panic", "disaster and collapse"); got != "negative" {
-		t.Fatalf("expected negative tone, got %q", got)
-	}
-	if got := NormalizeCategory("Technology"); got != "tech" {
-		t.Fatalf("expected normalized tech, got %q", got)
-	}
-	if got := NormalizeLean("center-left"); got != "left" {
-		t.Fatalf("expected normalized left, got %q", got)
+
+	rageLoopScore := ComputeNutritionScore("rage_bait", "skim", "negative", "toxic", 8, 0.05)
+	if rageLoopScore != 1 {
+		t.Fatalf("expected minimum nutrition score (1) for repetitive rage-bait, got %d", rageLoopScore)
 	}
 }
 
-func TestOllamaWorkerClassify(t *testing.T) {
+func TestOllamaGPUFeatures(t *testing.T) {
+	vec := make([]float32, 768)
+	vec[0] = 0.25
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/chat" {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/chat":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			model, _ := req["model"].(string)
+			if model == "qwen2.5vl:7b" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"message": map[string]string{
+						"role":    "assistant",
+						"content": `{"image_caption":"Screenshot of housing affordability chart","category":"finance","primary_subject":"Housing affordability crisis","tone":"negative","content_quality":"meme","lean":"n/a"}`,
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message": map[string]string{
+					"role":    "assistant",
+					"content": `{"category":"tech","primary_subject":"Local LLM inference on GPUs","tone":"positive","discussion_tone":"toxic","content_quality":"deep_analysis","lean":"n/a"}`,
+				},
+			})
+		case "/api/embed":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"embeddings": [][]float32{vec},
+			})
+		default:
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"message": map[string]string{
-				"role":    "assistant",
-				"content": `{"category":"tech","primary_subject":"Local LLM inference on laptops","tone":"positive","lean":"n/a"}`,
-			},
-		})
 	}))
 	defer srv.Close()
 
-	worker := NewOllamaWorker(srv.URL, "qwen2.5:3b", nil)
+	worker := NewOllamaWorker(srv.URL, "qwen2.5:7b", "qwen2.5vl:7b", "nomic-embed-text", nil)
+
 	res, err := worker.Classify(context.Background(), AnalysisJob{
-		VisitID:  42,
-		URL:      "https://example.com/local-llm",
-		Title:    "Running Qwen 2.5 locally on laptops",
-		Platform: "Web",
-		Source:   "StackNotes",
-		Content:  "Benchmarking quantized local LLM inference with Ollama on consumer laptops.",
+		VisitID:        42,
+		URL:            "https://example.com/gpu-llm",
+		Title:          "Running Qwen 2.5 7B on ROCm",
+		Platform:       "Reddit",
+		Medium:         "forum",
+		Source:         "r/LocalLLaMA",
+		Content:        "Detailed benchmarks on RX 6700 XT.",
+		DiscussionText: "Hostile argument in comments.",
 	})
 	if err != nil {
 		t.Fatalf("Classify failed: %v", err)
 	}
-	if res.Category != "tech" || res.Tone != "positive" || res.Lean != "n/a" || res.PrimarySubject != "Local LLM inference on laptops" {
-		t.Fatalf("unexpected classification result: %+v", res)
+	if res.ContentQuality != "deep_analysis" || res.DiscussionTone != "toxic" {
+		t.Fatalf("unexpected rich classify output: %+v", res)
+	}
+
+	vRes, err := worker.ClassifyVision(context.Background(), AnalysisJob{
+		VisitID:     43,
+		Platform:    "Reddit",
+		Source:      "r/economics",
+		Title:       "Wild chart",
+		ImageBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	})
+	if err != nil {
+		t.Fatalf("ClassifyVision failed: %v", err)
+	}
+	if vRes.ImageCaption == "" || vRes.Category != "finance" {
+		t.Fatalf("unexpected vision output: %+v", vRes)
+	}
+
+	gotVec, err := worker.Embed(context.Background(), "Local LLM inference")
+	if err != nil || len(gotVec) != 768 {
+		t.Fatalf("Embed failed: len=%d err=%v", len(gotVec), err)
 	}
 }

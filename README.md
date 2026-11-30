@@ -38,17 +38,21 @@ POSTGRES_PASSWORD=change_me
 POSTGRES_DB=nexusdiet
 DATABASE_URL=postgres://nexus:change_me@db:5432/nexusdiet
 
-# Optional: enables async local LLM semantic classification
+# GPU Ollama models (12GB VRAM friendly: text + multimodal vision + pgvector embeddings)
 OLLAMA_URL=http://ollama:11434
-OLLAMA_MODEL=qwen2.5:3b
+OLLAMA_MODEL=qwen2.5:7b
+OLLAMA_VISION_MODEL=qwen2.5vl:7b
+OLLAMA_EMBED_MODEL=nomic-embed-text
 
 # Optional (recommended when exposed via Caddy/DuckDNS): protects /ingest and /api/visits
 API_KEY=generate-a-long-random-secret
 ```
 
-Pull the model once inside the Ollama container:
+Pull the three GPU models once inside the Ollama container:
 ```bash
-docker exec -it ollama ollama pull qwen2.5:3b
+podman exec -it ollama ollama pull qwen2.5:7b
+podman exec -it ollama ollama pull qwen2.5vl:7b
+podman exec -it ollama ollama pull nomic-embed-text
 ```
 
 ## 3. Data Schema (`visits` table)

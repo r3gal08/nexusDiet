@@ -17,6 +17,7 @@ function App() {
         mode="demo"
         onSwitchMode={setMode}
         rows={demo.rows}
+        storyClusters={demo.storyClusters}
         totalCount={demo.rows.length}
         loading={demo.loading}
         error={demo.error}
@@ -33,6 +34,10 @@ function App() {
       mode="live"
       onSwitchMode={setMode}
       rows={live.rows}
+      storyClusters={live.storyClusters}
+      aiInsights={live.aiInsights}
+      aiInsightsLoading={live.aiInsightsLoading}
+      onRegenerateInsights={live.regenerateInsights}
       totalCount={live.totalCount}
       loading={live.loading}
       error={live.error}

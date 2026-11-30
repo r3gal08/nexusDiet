@@ -90,14 +90,29 @@ func InferSourceMetadata(rawURL, clientPlatform, clientMedium, clientSource, sit
 	switch {
 	case host == "youtube.com" || host == "m.youtube.com" || host == "youtu.be":
 		meta.Platform = "YouTube"
-		meta.Medium = "video"
+		if path == "/" || strings.HasPrefix(path, "/feed") || strings.HasPrefix(path, "/results") {
+			meta.Medium = "feed"
+		} else {
+			meta.Medium = "video"
+		}
 	case host == "reddit.com" || host == "old.reddit.com" || strings.HasSuffix(host, ".reddit.com"):
 		meta.Platform = "Reddit"
-		meta.Medium = "forum"
+		if strings.Contains(path, "/comments/") {
+			meta.Medium = "forum"
+		} else {
+			meta.Medium = "feed"
+		}
 		if meta.Source == "" {
 			if sub := extractSubreddit(path); sub != "" {
 				meta.Source = sub
 			}
+		}
+	case host == "facebook.com" || host == "m.facebook.com" || host == "web.facebook.com" || host == "fb.com":
+		meta.Platform = "Facebook"
+		if strings.HasPrefix(path, "/watch") || strings.HasPrefix(path, "/reel") || strings.Contains(path, "/videos/") {
+			meta.Medium = "video"
+		} else {
+			meta.Medium = "feed"
 		}
 	case host == "x.com" || host == "twitter.com" || host == "mobile.twitter.com":
 		meta.Platform = "X"
@@ -107,13 +122,21 @@ func InferSourceMetadata(rawURL, clientPlatform, clientMedium, clientSource, sit
 		meta.Medium = "feed"
 	case host == "news.ycombinator.com":
 		meta.Platform = "Web"
-		meta.Medium = "forum"
+		if strings.HasPrefix(path, "/item") {
+			meta.Medium = "forum"
+		} else {
+			meta.Medium = "feed"
+		}
 		if meta.Source == "" {
 			meta.Source = "Hacker News"
 		}
 	case host == "lobste.rs":
 		meta.Platform = "Web"
-		meta.Medium = "forum"
+		if strings.HasPrefix(path, "/s/") {
+			meta.Medium = "forum"
+		} else {
+			meta.Medium = "feed"
+		}
 		if meta.Source == "" {
 			meta.Source = "Lobsters"
 		}
@@ -125,11 +148,11 @@ func InferSourceMetadata(rawURL, clientPlatform, clientMedium, clientSource, sit
 		meta.Medium = "video"
 	}
 
-	// Respect explicit client platform/medium hints if provided and non-default
+	// Respect explicit client platform/medium hints when provided
 	if p := strings.TrimSpace(clientPlatform); p != "" && meta.Platform == "Web" {
 		meta.Platform = p
 	}
-	if m := strings.TrimSpace(clientMedium); m != "" && meta.Medium == "article" {
+	if m := strings.TrimSpace(clientMedium); m != "" {
 		meta.Medium = strings.ToLower(m)
 	}
 

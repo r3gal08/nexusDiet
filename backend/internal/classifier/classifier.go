@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// AllowedCategories lists the canonical lowercase categories shared between backend and dashboard.
 var AllowedCategories = map[string]bool{
 	"tech":          true,
 	"news":          true,
@@ -19,14 +18,32 @@ var AllowedCategories = map[string]bool{
 	"uncategorized": true,
 }
 
-// AllowedTones lists canonical emotional tone labels.
 var AllowedTones = map[string]bool{
 	"positive": true,
 	"neutral":  true,
 	"negative": true,
 }
 
-// AllowedLeans lists canonical ideological lean labels.
+var AllowedDiscussionTones = map[string]bool{
+	"positive": true,
+	"neutral":  true,
+	"negative": true,
+	"toxic":    true,
+	"n/a":      true,
+}
+
+var AllowedQualities = map[string]bool{
+	"deep_analysis": true,
+	"reporting":     true,
+	"tutorial":      true,
+	"discussion":    true,
+	"opinion":       true,
+	"entertainment": true,
+	"meme":          true,
+	"clickbait":     true,
+	"rage_bait":     true,
+}
+
 var AllowedLeans = map[string]bool{
 	"left":   true,
 	"center": true,
@@ -34,10 +51,8 @@ var AllowedLeans = map[string]bool{
 	"n/a":    true,
 }
 
-// CategoryDictionary contains fallback keywords for instant zero-latency categorization
-// before the async Ollama classifier finishes (or when Ollama is offline).
 var CategoryDictionary = map[string][]string{
-	"tech":          {"software", "programming", "hardware", "app", "developer", "cloud", "ai", "llm", "cybersecurity", "tech", "algorithm", "javascript", "python", "golang", "kubernetes", "linux", "server", "database", "postgres", "docker", "computer"},
+	"tech":          {"software", "programming", "hardware", "app", "developer", "cloud", "ai", "llm", "cybersecurity", "tech", "algorithm", "javascript", "python", "golang", "kubernetes", "linux", "server", "database", "postgres", "docker", "computer", "gpu"},
 	"news":          {"election", "government", "congress", "senate", "lawmaker", "policy", "president", "vote", "campaign", "parliament", "breaking", "treaty", "court", "ruling", "diplomatic", "privacy", "breach", "legislation"},
 	"finance":       {"economy", "inflation", "recession", "mortgage", "interest", "market", "stock", "earnings", "fed", "bank", "layoff", "housing", "debt", "investment", "revenue", "gdp", "tariff"},
 	"climate":       {"climate", "wildfire", "drought", "emissions", "carbon", "flooding", "heatwave", "renewable", "solar", "glacier", "warming", "tipping", "biodiversity", "energy"},
@@ -60,7 +75,6 @@ var positiveToneWords = []string{
 	"tutorial", "celebrate", "joy", "benefit",
 }
 
-// precompile regexes for performance
 var regexMap map[string][]*regexp.Regexp
 
 func init() {
@@ -73,7 +87,7 @@ func init() {
 	}
 }
 
-// NormalizeCategory maps legacy or free-form category names into canonical lowercase values.
+// NormalizeCategory maps LLM category output into canonical lowercase values.
 func NormalizeCategory(cat string) string {
 	c := strings.ToLower(strings.TrimSpace(cat))
 	switch c {
@@ -94,7 +108,6 @@ func NormalizeCategory(cat string) string {
 	return "uncategorized"
 }
 
-// NormalizeTone coerces a tone string to positive | neutral | negative.
 func NormalizeTone(tone string) string {
 	t := strings.ToLower(strings.TrimSpace(tone))
 	if AllowedTones[t] {
@@ -103,7 +116,48 @@ func NormalizeTone(tone string) string {
 	return "neutral"
 }
 
-// NormalizeLean coerces a lean string to left | center | right | n/a.
+func NormalizeDiscussionTone(tone string) string {
+	t := strings.ToLower(strings.TrimSpace(tone))
+	if AllowedDiscussionTones[t] {
+		return t
+	}
+	return "n/a"
+}
+
+func NormalizeQuality(q string, medium string) string {
+	v := strings.ToLower(strings.TrimSpace(q))
+	v = strings.ReplaceAll(v, "-", "_")
+	v = strings.ReplaceAll(v, " ", "_")
+	switch v {
+	case "ragebait", "outrage":
+		return "rage_bait"
+	case "analysis", "longform", "investigative":
+		return "deep_analysis"
+	case "news", "straight_reporting", "factual":
+		return "reporting"
+	case "howto", "guide", "documentation":
+		return "tutorial"
+	}
+	if AllowedQualities[v] {
+		return v
+	}
+	if medium == "forum" {
+		return "discussion"
+	}
+	return "reporting"
+}
+
+func NormalizeDepth(depth string, dwellSeconds int) string {
+	d := strings.ToLower(strings.TrimSpace(depth))
+	if d == "skim" && dwellSeconds < 10 {
+		return "skim"
+	}
+	if d == "deep" || dwellSeconds >= 10 {
+		return "deep"
+	}
+	return "skim"
+}
+
 func NormalizeLean(lean string) string {
 	l := strings.ToLower(strings.TrimSpace(lean))
 	switch l {
@@ -118,7 +172,58 @@ func NormalizeLean(lean string) string {
 	}
 }
 
-// Categorize calculates a category based on keyword matching heuristics.
+// ComputeNutritionScore calculates a 1-10 "Information Nutrition Score" combining content quality,
+// reading depth, comment-section toxicity, and novelty (penalizing repetitive outrage loops).
+func ComputeNutritionScore(quality, depth, tone, discussionTone string, dwellSeconds int, novelty float32) int {
+	base := 6
+	switch quality {
+	case "deep_analysis":
+		base = 9
+	case "tutorial":
+		base = 9
+	case "reporting":
+		base = 7
+	case "discussion":
+		base = 6
+	case "opinion":
+		base = 5
+	case "entertainment":
+		base = 5
+	case "meme":
+		base = 3
+	case "clickbait":
+		base = 2
+	case "rage_bait":
+		base = 1
+	}
+
+	if depth == "deep" && dwellSeconds >= 120 && (quality == "deep_analysis" || quality == "tutorial" || quality == "reporting") {
+		base += 1
+	}
+	if depth == "skim" && base > 6 {
+		base -= 1
+	}
+	if discussionTone == "toxic" {
+		base -= 2
+	} else if discussionTone == "negative" && tone == "negative" {
+		base -= 1
+	}
+	// Diminishing-returns penalty for re-reading near-duplicate coverage
+	if novelty < 0.15 {
+		base -= 2
+	} else if novelty < 0.30 {
+		base -= 1
+	}
+
+	if base < 1 {
+		return 1
+	}
+	if base > 10 {
+		return 10
+	}
+	return base
+}
+
 func Categorize(title, keywords, description, content string) string {
 	title = strings.ToLower(title)
 	keywords = strings.ToLower(keywords)
@@ -158,7 +263,6 @@ func Categorize(title, keywords, description, content string) string {
 	return topCategory
 }
 
-// EstimateTone provides a fast lexical tone heuristic while waiting for Ollama.
 func EstimateTone(title, snippet string) string {
 	text := strings.ToLower(title + " " + snippet)
 	neg, pos := 0, 0
@@ -181,13 +285,11 @@ func EstimateTone(title, snippet string) string {
 	return "neutral"
 }
 
-// FallbackSubject builds a concise primary_subject from title when LLM output isn't available yet.
 func FallbackSubject(title string) string {
 	s := strings.TrimSpace(title)
 	if s == "" {
 		return "Untitled item"
 	}
-	// Strip common publisher suffixes like " - The New York Times" or " | YouTube"
 	for _, sep := range []string{" | ", " - ", " — ", " :: "} {
 		if idx := strings.Index(s, sep); idx > 15 {
 			s = strings.TrimSpace(s[:idx])

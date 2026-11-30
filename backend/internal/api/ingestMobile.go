@@ -31,7 +31,7 @@ func (h *MobileHandler) Post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxIngestBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxSingleBodyBytes)
 	var payload MobilePayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		var maxErr *http.MaxBytesError
